@@ -1,1 +1,126 @@
+name: Build Android APK (Auto-Extract ZIP + Rust + Tauri v2)
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+
+    env:
+      NDK_VERSION: "27.2.12479018"
+      RUST_TARGET: "aarch64-linux-android"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract project ZIP automatically
+        run: |
+          ZIP_FILE=$(find . -maxdepth 2 -name "*.zip" | head -n 1)
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: File .zip tidak ditemukan di repository!"
+            exit 1
+          fi
+          echo "Menemukan ZIP: $ZIP_FILE"
+          rm -rf extracted_project
+          mkdir -p extracted_project
+          unzip -o "$ZIP_FILE" -d extracted_project
+
+          # Deteksi otomatis lokasi folder proyek (yang berisi src-tauri)
+          if [ -d "extracted_project/src-tauri" ]; then
+            PROJECT_DIR="$(pwd)/extracted_project"
+          else
+            FOUND_DIR=$(find "$(pwd)/extracted_project" -maxdepth 2 -type d -name "src-tauri" | head -n 1)
+            if [ -z "$FOUND_DIR" ]; then
+              echo "ERROR: Folder src-tauri tidak ditemukan di dalam ZIP!"
+              exit 1
+            fi
+            PROJECT_DIR=$(dirname "$FOUND_DIR")
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+          echo "Folder proyek siap di: $PROJECT_DIR"
+          ls -la "$PROJECT_DIR"
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'tools platform-tools platforms;android-34 build-tools;34.0.0'
+
+      - name: Install Android NDK
+        run: |
+          sdkmanager --install "ndk;${{ env.NDK_VERSION }}"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}" >> $GITHUB_ENV
+          echo "NDK_HOME=$ANDROID_HOME/ndk/${{ env.NDK_VERSION }}" >> $GITHUB_ENV
+
+      - name: Install Rust & target aarch64-linux-android
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2.0.0" --locked
+
+      - name: Initialize Android project (if not present)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          if [ ! -d "src-tauri/gen/android" ]; then
+            cargo tauri android init --ci
+          fi
+          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ]; then
+            sed -i '/android.permission.INTERNET/d' "$MANIFEST"
+          fi
+
+      - name: Build Android APK (aarch64)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          cargo tauri android build --apk --target aarch64 --ci
+
+      - name: Align & Sign APK (if keystore secrets available)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/34.0.0"
+          RAW_APK=$(find "${{ env.PROJECT_DIR }}/src-tauri/gen/android/app/build/outputs/apk" -name "*.apk" | head -n 1)
+          echo "Found APK: $RAW_APK"
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > release.keystore
+            "$BUILD_TOOLS/zipalign" -v -p 4 "$RAW_APK" aligned.apk
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks release.keystore \
+              --ks-pass pass:"$KEYSTORE_PASSWORD" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --key-pass pass:"$KEY_PASSWORD" \
+              --out OfflineVideoPlayer-v2-signed.apk \
+              aligned.apk
+            rm -f release.keystore aligned.apk
+          else
+            cp "$RAW_APK" OfflineVideoPlayer-v2-unsigned.apk
+            echo "Keystore secret tidak ditemukan, mengunggah APK unsigned."
+          fi
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OfflineVideoPlayer-v2-aarch64-apk
+          path: OfflineVideoPlayer-*.apk
 
