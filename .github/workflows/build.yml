@@ -91,6 +91,16 @@ jobs:
             sed -i '/android.permission.INTERNET/d' "$MANIFEST"
           fi
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
       - name: Build Android APK (aarch64)
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
@@ -141,3 +151,4 @@ jobs:
         with:
           name: PemutarVideo-aarch64-apk
           path: PemutarVideo-signed.apk
+          
