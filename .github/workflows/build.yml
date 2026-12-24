@@ -29,7 +29,6 @@ jobs:
           mkdir -p extracted_project
           unzip -o "$ZIP_FILE" -d extracted_project
 
-          # Deteksi otomatis lokasi folder proyek (yang berisi src-tauri)
           if [ -d "extracted_project/src-tauri" ]; then
             PROJECT_DIR="$(pwd)/extracted_project"
           else
@@ -75,11 +74,17 @@ jobs:
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2.0.0" --locked
 
-      - name: Initialize Android project (if not present)
+      - name: Initialize Android project & apply custom icon
         working-directory: ${{ env.PROJECT_DIR }}
         run: |
           if [ ! -d "src-tauri/gen/android" ]; then
             cargo tauri android init --ci
+          fi
+          if [ -f "src-tauri/icons/icon.png" ]; then
+            echo "Menerapkan ikon kustom dari src-tauri/icons/icon.png..."
+            cargo tauri icon src-tauri/icons/icon.png
+          else
+            echo "WARNING: src-tauri/icons/icon.png tidak ditemukan!"
           fi
           MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
@@ -91,7 +96,7 @@ jobs:
         run: |
           cargo tauri android build --apk --target aarch64 --ci
 
-      - name: Align & Sign APK (if keystore secrets available)
+      - name: Align & Sign APK
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -102,25 +107,37 @@ jobs:
           RAW_APK=$(find "${{ env.PROJECT_DIR }}/src-tauri/gen/android/app/build/outputs/apk" -name "*.apk" | head -n 1)
           echo "Found APK: $RAW_APK"
 
+          "$BUILD_TOOLS/zipalign" -f -p 4 "$RAW_APK" aligned.apk
+
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            echo "Signing APK dengan keystore GitHub Secrets..."
             echo "$KEYSTORE_BASE64" | base64 --decode > release.keystore
-            "$BUILD_TOOLS/zipalign" -v -p 4 "$RAW_APK" aligned.apk
             "$BUILD_TOOLS/apksigner" sign \
               --ks release.keystore \
               --ks-pass pass:"$KEYSTORE_PASSWORD" \
               --ks-key-alias "$KEY_ALIAS" \
               --key-pass pass:"$KEY_PASSWORD" \
-              --out OfflineVideoPlayer-v2-signed.apk \
+              --out PemutarVideo-signed.apk \
               aligned.apk
             rm -f release.keystore aligned.apk
           else
-            cp "$RAW_APK" OfflineVideoPlayer-v2-unsigned.apk
-            echo "Keystore secret tidak ditemukan, mengunggah APK unsigned."
+            echo "GitHub Secrets tidak ditemukan, membuat debug keystore sementara..."
+            keytool -genkey -v -keystore temp-debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks temp-debug.keystore \
+              --ks-pass pass:android \
+              --ks-key-alias androiddebugkey \
+              --key-pass pass:android \
+              --out PemutarVideo-signed.apk \
+              aligned.apk
+            rm -f temp-debug.keystore aligned.apk
           fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OfflineVideoPlayer-v2-aarch64-apk
-          path: OfflineVideoPlayer-*.apk
-
+          name: PemutarVideo-aarch64-apk
+          path: PemutarVideo-signed.apk
